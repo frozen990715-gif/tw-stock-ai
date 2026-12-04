@@ -5,7 +5,6 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 from google import genai
-import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -14,25 +13,35 @@ import streamlit as st
 import yfinance as yf
 
 # ==========================================
-# 全域頁面設定（僅能呼叫一次）
+# 全域頁面設定
 # ==========================================
 st.set_page_config(
-    page_title="自主學習股票系統｜AI 量化 × 基本面 × 三大法人 × 當日波動",
+    page_title="自主學習股票系統｜AI 量化 × 單股基本面 × 三大法人 × 當日波動",
     page_icon="📈",
     layout="wide",
 )
 
+PAGES = [
+    "📊 綜合看盤與 AI 分析",
+    "🏢 單股基本面 × 三大法人 × 當日波動",
+    "⚖️ 雙股強弱對比",
+]
+
 # ==========================================
 # 初始化 Session State
 # ==========================================
+if "current_page" not in st.session_state:
+    st.session_state["current_page"] = PAGES[0]
 if "ticker_input" not in st.session_state:
     st.session_state["ticker_input"] = "2454"
 if "ai_report" not in st.session_state:
     st.session_state["ai_report"] = ""
 if "ai_report_meta" not in st.session_state:
     st.session_state["ai_report_meta"] = ""
-if "multi_run_active" not in st.session_state:
-    st.session_state["multi_run_active"] = False
+
+
+def go_home():
+    st.session_state["current_page"] = PAGES[0]
 
 
 def set_ticker(code: str):
@@ -41,7 +50,7 @@ def set_ticker(code: str):
 
 
 # ==========================================
-# 模組 A：單股 AI 量化系統資料函式（原第二段）
+# 模組 A：股價、新聞與技術指標
 # ==========================================
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_stock_data(raw_code: str, period: str):
@@ -153,104 +162,9 @@ def calculate_indicators(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def run_backtest(df: pd.DataFrame, strategy_name: str):
-    bt = calculate_indicators(df).dropna(subset=["MA20", "RSI"]).copy()
-    if len(bt) < 20:
-        return None
-
-    positions = []
-    pos = 0
-    trade_returns = []
-    entry_price = 0.0
-
-    for i in range(len(bt)):
-        close = bt["Close"].iloc[i]
-        ma20 = bt["MA20"].iloc[i]
-        rsi = bt["RSI"].iloc[i]
-
-        if strategy_name == "MA20 均線突破策略":
-            if pos == 0 and close > ma20:
-                pos = 1
-                entry_price = close
-            elif pos == 1 and close < ma20:
-                pos = 0
-                trade_returns.append((close - entry_price) / entry_price)
-        else:
-            if pos == 0 and rsi < 30:
-                pos = 1
-                entry_price = close
-            elif pos == 1 and rsi > 70:
-                pos = 0
-                trade_returns.append((close - entry_price) / entry_price)
-
-        positions.append(pos)
-
-    if pos == 1 and entry_price > 0:
-        trade_returns.append((bt["Close"].iloc[-1] - entry_price) / entry_price)
-
-    bt["Position"] = pd.Series(positions, index=bt.index).shift(1).fillna(0)
-    bt["Daily_Ret"] = bt["Close"].pct_change().fillna(0)
-    bt["Strat_Ret"] = bt["Position"] * bt["Daily_Ret"]
-
-    bt["BuyHold_Equity"] = (1 + bt["Daily_Ret"]).cumprod()
-    bt["Strat_Equity"] = (1 + bt["Strat_Ret"]).cumprod()
-
-    strat_total_ret = (bt["Strat_Equity"].iloc[-1] - 1) * 100
-    bh_total_ret = (bt["BuyHold_Equity"].iloc[-1] - 1) * 100
-
-    rolling_max = bt["Strat_Equity"].cummax()
-    drawdown = (bt["Strat_Equity"] - rolling_max) / rolling_max
-    max_dd = drawdown.min() * 100
-
-    total_trades = len(trade_returns)
-    win_rate = (sum(1 for r in trade_returns if r > 0) / total_trades * 100) if total_trades > 0 else 0.0
-
-    return {
-        "df": bt,
-        "strat_ret": strat_total_ret,
-        "bh_ret": bh_total_ret,
-        "max_dd": max_dd,
-        "win_rate": win_rate,
-        "trades": total_trades,
-    }
-
-
 # ==========================================
-# 模組 B：多股基本面 × 布林 × 三大法人 × 分時波動（原第一段）
+# 模組 B：單股深度基本面 × 維基百科 × 三大法人 × 分時波動
 # ==========================================
-@st.cache_data(ttl=3600, show_spinner=False)
-def download_history_with_retry(
-    symbol: str, start: str, end: str, retries: int = 3
-) -> pd.DataFrame:
-    """安全下載歷史股價，含重試與 MultiIndex 欄位處理"""
-    for attempt in range(1, retries + 1):
-        try:
-            data = yf.download(
-                symbol,
-                start=start,
-                end=end,
-                progress=False,
-                auto_adjust=False,
-                threads=False,
-            )
-            if data is not None and not data.empty:
-                if isinstance(data.columns, pd.MultiIndex):
-                    data.columns = data.columns.get_level_values(0)
-                for col in ["Open", "High", "Low", "Close", "Volume"]:
-                    if col in data.columns:
-                        data[col] = pd.to_numeric(data[col], errors="coerce")
-                data = data.dropna(subset=["High", "Low", "Close"])
-                if not data.empty:
-                    if data.index.tz is not None:
-                        data.index = data.index.tz_localize(None)
-                    return data
-        except Exception:
-            pass
-        if attempt < retries:
-            time.sleep(2)
-    return pd.DataFrame()
-
-
 @st.cache_data(ttl=60, show_spinner=False)
 def download_intraday_data(
     symbol: str, interval: str = "5m"
@@ -485,7 +399,6 @@ def get_fundamental_info(ticker_symbol: str) -> dict | None:
         fallback_nature = " / ".join(x for x in [sector, industry] if x) or "N/A"
         company_nature = wiki_nature if wiki_nature else fallback_nature
 
-        # 計算負債比率（從資產負債表）
         debt_ratio = None
         if bs is not None and not bs.empty:
             try:
@@ -539,11 +452,13 @@ def get_fundamental_info(ticker_symbol: str) -> dict | None:
 
 
 # ==========================================
-# 左側邊欄：整合兩套系統設定（分區收納不雜亂）
+# 左側邊欄：回首頁、快捷標的、看盤與盤中波動設定
 # ==========================================
 with st.sidebar:
-    st.header("⚙️ 單股 AI 看盤設定（分頁 1–3）")
+    st.button("🏠 回首頁", type="primary", use_container_width=True, on_click=go_home)
+    st.divider()
 
+    st.header("⚙️ 單股看盤設定")
     st.subheader("⭐ 快捷區")
     watchlist = [
         ("2330", "台積電"),
@@ -571,7 +486,7 @@ with st.sidebar:
         "1 年": "1y",
         "3 年": "3y",
     }
-    selected_period_label = st.selectbox("📅 單股時間區間", list(period_map.keys()), index=2)
+    selected_period_label = st.selectbox("📅 K 線時間區間", list(period_map.keys()), index=2)
     selected_period = period_map[selected_period_label]
 
     with st.expander("📊 技術指標開關（主圖 / 副圖）", expanded=True):
@@ -585,27 +500,9 @@ with st.sidebar:
         show_kd = st.checkbox("KD (9,3,3)", value=False)
 
     st.divider()
-    st.header("🏢 多股基本面 × 三大法人 × 波動設定（分頁 4）")
-    tickers_input = st.text_input(
-        "股票代號（以逗號分隔）",
-        value="2330.TW, 2454.TW, SPY, NVDA",
-        help="台股上市請加 .TW、上櫃請加 .TWO（支援三大法人查詢）；美股請直接輸入代號。",
-    )
-    start_date = st.date_input("歷史區間開始日期", value=datetime(2024, 1, 1))
-    use_today = st.checkbox("歷史區間結束日期使用今天", value=True)
-    custom_end_date = st.date_input(
-        "自訂歷史區間結束日期",
-        value=datetime.today(),
-        disabled=use_today,
-    )
-    window = st.number_input(
-        "移動平均天數 (Window)",
-        min_value=5,
-        max_value=500,
-        value=252,
-    )
+    st.header("🏢 單股波動與三大法人設定")
     chart_style = st.radio(
-        "互動圖表價格呈現方式",
+        "當日波動圖呈現方式",
         options=["K線圖 (Candlestick)", "收盤價折線圖 (Line)"],
         index=0,
         horizontal=False,
@@ -631,20 +528,13 @@ with st.sidebar:
         value=20,
         step=5,
     )
-    run_btn = st.button(
-        "🚀 開始多股分析（分頁 4）",
-        type="primary",
-        use_container_width=True,
-    )
-    if run_btn:
-        st.session_state["multi_run_active"] = True
 
     st.divider()
     st.header("⏱️ 盤中自動刷新")
     auto_refresh = st.checkbox(
         "啟用自動刷新（定期更新當日波動圖）",
         value=False,
-        help="開啟後會依設定間隔自動重新抓取各檔股票當日分時資料並更新畫面。",
+        help="開啟後會依設定間隔自動重新抓取該檔股票當日分時資料並更新畫面。",
     )
     refresh_interval = st.number_input(
         "刷新間隔（秒）",
@@ -657,10 +547,10 @@ with st.sidebar:
 
 
 # ==========================================
-# 主畫面標題與單股輸入列
+# 主畫面標題、單股輸入列與頁面導覽
 # ==========================================
 st.title("📈 自主學習股票系統｜AI 量化 × 基本面 × 三大法人 × 當日波動")
-st.caption("支援台股上市櫃、美股與大盤指數｜多指標互動 K 線、AI 短評、策略回測、雙股對比、多股基本面、布林預估、三大法人與盤中分時波動")
+st.caption("支援台股上市櫃、美股與大盤指數｜多指標互動 K 線、AI 短評、單股基本面、三大法人、盤中分時波動與雙股對比")
 
 col_in, col_btn = st.columns([4, 1])
 with col_in:
@@ -674,21 +564,22 @@ with col_btn:
     if st.button("🔄 重新整理全部資料", use_container_width=True):
         fetch_stock_data.clear()
         fetch_news.clear()
-        download_history_with_retry.clear()
         download_intraday_data.clear()
         get_institutional_investors.clear()
         get_fundamental_info.clear()
         st.rerun()
 
-# 建立四大功能分頁
-tab1, tab2, tab3, tab4 = st.tabs([
-    "📊 綜合看盤與 AI 分析",
-    "🧪 簡易策略回測",
-    "⚖️ 雙股強弱對比",
-    "🏢 多股基本面 × 布林預估 × 三大法人 × 當日波動",
-])
+# 橫向導覽列（支援由「🏠 回首頁」按鈕直接切換）
+current_page = st.radio(
+    "功能分頁",
+    PAGES,
+    key="current_page",
+    horizontal=True,
+    label_visibility="collapsed",
+)
+st.divider()
 
-# 抓取單股主標的資料（供分頁 1–3 使用）
+# 抓取單股主標的資料（全站共用）
 with st.spinner(f"正在載入 {raw_code} 市場資料..."):
     stock_id, raw_df, info = fetch_stock_data(raw_code, selected_period)
 
@@ -701,9 +592,9 @@ else:
 
 
 # ==========================================
-# 分頁 1：綜合看盤、基本面、新聞與 AI 報告
+# 頁面 1（首頁）：綜合看盤與 AI 分析
 # ==========================================
-with tab1:
+if current_page == PAGES[0]:
     if df is None:
         st.error(f"找不到代號「{raw_code}」的股價資料，請確認代號是否正確。")
     else:
@@ -927,56 +818,130 @@ with tab1:
 
 
 # ==========================================
-# 分頁 2：簡易策略回測
+# 頁面 2：單股基本面 × 三大法人 × 當日波動（取代原回測頁）
 # ==========================================
-with tab2:
-    if df is None:
-        st.error(f"找不到代號「{raw_code}」的股價資料，無法進行回測。")
+elif current_page == PAGES[1]:
+    h_left, h_right = st.columns([5, 1])
+    with h_left:
+        st.subheader(f"🏢 {display_name} ({stock_id})｜單股基本面 × 三大法人 × 當日互動波動圖")
+    with h_right:
+        st.button("🏠 回首頁", key="home_p2", use_container_width=True, on_click=go_home)
+
+    st.caption(f"最後更新時間：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}｜可在上方輸入框或左側快捷區直接切換標的")
+
+    if stock_id is None:
+        st.error(f"找不到代號「{raw_code}」的股價資料，請確認代號是否正確。")
     else:
-        st.subheader(f"🧪 {display_name} ({stock_id}) 簡易量化策略回測")
-        st.caption("以收盤訊號於次一交易日進出場模擬（未計入手續費與滑價），並與「買進持有 (Buy & Hold)」對照。")
+        st.markdown("### 📋 單股基本面總覽（含維基百科公司性質）")
+        with st.spinner(f"正在抓取 {stock_id} 基本面與維基百科簡介..."):
+            f_info = get_fundamental_info(stock_id)
 
-        c_strat, c_bt_period = st.columns(2)
-        with c_strat:
-            strat_choice = st.selectbox("選擇回測策略", ["MA20 均線突破策略", "RSI 超買超賣策略 (30買 / 70賣)"])
-        with c_bt_period:
-            bt_period_map = {"近 6 個月": "6mo", "近 1 年": "1y", "近 3 年": "3y"}
-            bt_period_label = st.selectbox("回測區間", list(bt_period_map.keys()), index=1)
+        if f_info:
+            st.info(f"**公司性質與簡介**：{f_info['公司性質（Wiki/產業）']}")
+            r1c1, r1c2, r1c3, r1c4 = st.columns(4)
+            r1c1.metric("EPS", f_info["EPS"])
+            r1c2.metric("本益比 (P/E)", f_info["本益比 (P/E)"])
+            r1c3.metric("股價淨值比 (P/B)", f_info["股價淨值比 (P/B)"])
+            r1c4.metric("ROE", f_info["ROE"])
 
-        _, bt_raw_df, _ = fetch_stock_data(stock_id, bt_period_map[bt_period_label])
-        bt_res = run_backtest(bt_raw_df, strat_choice) if bt_raw_df is not None else None
-
-        if bt_res is None:
-            st.warning("歷史資料筆數不足，無法進行回測，請嘗試切換較長區間。")
+            r2c1, r2c2, r2c3, r2c4 = st.columns(4)
+            r2c1.metric("殖利率", f_info["殖利率"])
+            r2c2.metric("負債比", f_info["負債比"])
+            r2c3.metric("市值", f_info["市值"])
+            r2c4.metric("計價幣別", f_info["幣別"])
         else:
-            b1, b2, b3, b4 = st.columns(4)
-            b1.metric("策略累積報酬率", f"{bt_res['strat_ret']:+.2f}%")
-            b2.metric("買進持有報酬率", f"{bt_res['bh_ret']:+.2f}%")
-            b3.metric("交易勝率 (次數)", f"{bt_res['win_rate']:.1f}% ({bt_res['trades']} 次)")
-            b4.metric("策略最大回撤 (MDD)", f"{bt_res['max_dd']:.2f}%")
+            st.warning(f"暫時無法取得 {stock_id} 的詳細基本面資料。")
 
-            bt_df = bt_res["df"]
-            bt_dates = bt_df.index.strftime("%Y-%m-%d")
-            fig_bt = go.Figure()
-            fig_bt.add_trace(go.Scatter(x=bt_dates, y=(bt_df["Strat_Equity"] - 1) * 100, mode="lines", name=strat_choice, line=dict(color="#e74c3c", width=2.2)))
-            fig_bt.add_trace(go.Scatter(x=bt_dates, y=(bt_df["BuyHold_Equity"] - 1) * 100, mode="lines", name="買進持有 (Buy & Hold)", line=dict(color="#7f8c8d", width=1.8, dash="dash")))
-            fig_bt.update_layout(
-                title=f"{stock_id} 累積報酬率走勢對比 (%)",
-                height=450,
-                hovermode="x unified",
-                yaxis_title="累積報酬率 (%)",
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-                margin=dict(l=10, r=10, t=50, b=10),
-            )
-            fig_bt.update_xaxes(type="category", nticks=8)
-            st.plotly_chart(fig_bt, use_container_width=True)
+        st.divider()
+
+        col_intra, col_inst = st.columns(2)
+
+        with col_intra:
+            st.markdown(f"#### ⚡ {stock_id} 當日互動波動圖")
+            intra_df, intra_label = download_intraday_data(stock_id, interval=intraday_interval)
+            if intra_df.empty:
+                st.info(f"{stock_id}：{intra_label}")
+            else:
+                st.caption(intra_label)
+                day_high = float(intra_df["High"].max())
+                day_low = float(intra_df["Low"].min())
+                amplitude = ((day_high - day_low) / day_low * 100) if day_low > 0 else 0.0
+
+                if amplitude >= amplitude_threshold:
+                    st.warning(
+                        f"🚨 盤中波動提醒：{stock_id} 區間振幅達 **{amplitude:.2f}%**（門檻 {amplitude_threshold:.1f}%｜高 {day_high:.2f} / 低 {day_low:.2f}）"
+                    )
+                else:
+                    st.caption(f"區間振幅：{amplitude:.2f}%（高 {day_high:.2f} / 低 {day_low:.2f}）")
+
+                i_times = intra_df.index.strftime("%m-%d %H:%M")
+                fig_intra = go.Figure()
+                if chart_style == "K線圖 (Candlestick)":
+                    fig_intra.add_trace(
+                        go.Candlestick(
+                            x=i_times,
+                            open=intra_df["Open"],
+                            high=intra_df["High"],
+                            low=intra_df["Low"],
+                            close=intra_df["Close"],
+                            name="分時 K 線",
+                            increasing_line_color="#e74c3c",
+                            decreasing_line_color="#2ecc71",
+                        )
+                    )
+                else:
+                    fig_intra.add_trace(
+                        go.Scatter(
+                            x=i_times,
+                            y=intra_df["Close"],
+                            mode="lines+markers",
+                            name="分時走勢",
+                            line=dict(color="#2980b9", width=1.8),
+                            marker=dict(size=3),
+                        )
+                    )
+                fig_intra.update_layout(
+                    height=400,
+                    xaxis_rangeslider_visible=False,
+                    hovermode="x unified",
+                    margin=dict(l=10, r=10, t=20, b=10),
+                )
+                fig_intra.update_xaxes(type="category", nticks=6)
+                st.plotly_chart(fig_intra, use_container_width=True)
+
+        with col_inst:
+            st.markdown(f"#### 🏛️ {stock_id} 三大法人買賣超（張）")
+            inst_df, inst_msg = get_institutional_investors(stock_id, lookback_days=inst_days)
+            st.caption(inst_msg)
+            if not inst_df.empty:
+                fig_inst = go.Figure()
+                fig_inst.add_trace(go.Bar(x=inst_df.index, y=inst_df["外資"], name="外資", marker_color="#3498db"))
+                fig_inst.add_trace(go.Bar(x=inst_df.index, y=inst_df["投信"], name="投信", marker_color="#e67e22"))
+                fig_inst.add_trace(go.Bar(x=inst_df.index, y=inst_df["自營商"], name="自營商", marker_color="#9b59b6"))
+                fig_inst.add_trace(go.Scatter(x=inst_df.index, y=inst_df["三大法人合計"], mode="lines+markers", name="合計", line=dict(color="#2c3e50", width=2)))
+                fig_inst.update_layout(
+                    barmode="relative",
+                    height=400,
+                    hovermode="x unified",
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                    margin=dict(l=10, r=10, t=35, b=10),
+                )
+                fig_inst.update_xaxes(type="category", nticks=6)
+                st.plotly_chart(fig_inst, use_container_width=True)
+                with st.expander(f"查看 {stock_id} 三大法人明細表"):
+                    st.dataframe(inst_df.sort_index(ascending=False), use_container_width=True)
 
 
 # ==========================================
-# 分頁 3：雙股強弱對比圖
+# 頁面 3：雙股強弱對比圖
 # ==========================================
-with tab3:
-    st.subheader("⚖️ 雙股相對強弱對比（起點歸零漲跌幅 %）")
+elif current_page == PAGES[2]:
+    h_left, h_right = st.columns([5, 1])
+    with h_left:
+        st.subheader("⚖️ 雙股相對強弱對比（起點歸零漲跌幅 %）")
+    with h_right:
+        st.button("🏠 回首頁", key="home_p3", use_container_width=True, on_click=go_home)
+
     st.caption("可輸入台股對照大盤（如 2330 vs 0050），或跨市場對照美台連動（如 2330 vs TSM、^TWII vs ^SOX）。")
 
     cc1, cc2, cc3 = st.columns([2, 2, 1.5])
@@ -1029,190 +994,8 @@ with tab3:
                 fig_comp.update_xaxes(type="category", nticks=8)
                 st.plotly_chart(fig_comp, use_container_width=True)
 
-
 # ==========================================
-# 分頁 4：多股基本面 × 布林通道預估 × 三大法人 × 當日波動
-# ==========================================
-with tab4:
-    st.subheader("🏢 股票基本面 × 布林通道預估 × 三大法人 × 當日互動波動圖")
-    st.caption(f"請在左側邊欄調整多股參數後，點擊「🚀 開始多股分析（分頁 4）」。最後更新時間：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-
-    tickers_list = [t.strip().upper() for t in tickers_input.split(",") if t.strip()]
-    end_dt = datetime.today() if use_today else datetime.combine(custom_end_date, datetime.min.time())
-    start_str = start_date.strftime("%Y-%m-%d")
-    end_str = (end_dt + timedelta(days=1)).strftime("%Y-%m-%d")
-
-    if not st.session_state["multi_run_active"] and not auto_refresh:
-        st.info("👈 請點選左側邊欄的 **「🚀 開始多股分析（分頁 4）」** 載入多股基本面、布林通道預估、三大法人與盤中波動圖。")
-    elif not tickers_list:
-        st.warning("請在左側邊欄輸入至少一檔股票代號（以逗號分隔）。")
-    else:
-        # 1. 多股基本面總表（含維基百科公司性質）
-        st.markdown("### 📋 多股基本面總覽（含維基百科公司性質）")
-        fundamental_rows = []
-        with st.spinner("正在抓取各檔股票基本面與維基百科簡介..."):
-            for sym in tickers_list:
-                f_info = get_fundamental_info(sym)
-                if f_info:
-                    fundamental_rows.append(f_info)
-
-        if fundamental_rows:
-            st.dataframe(pd.DataFrame(fundamental_rows), use_container_width=True, hide_index=True)
-        else:
-            st.warning("暫時無法取得基本面資料。")
-
-        st.divider()
-
-        # 2. 逐檔顯示：布林通道預估、當日互動波動圖、三大法人買賣超
-        for sym in tickers_list:
-            st.markdown(f"## 📌 {sym} 深度分析")
-
-            # --- 歷史布林通道預估圖 ---
-            hist_df = download_history_with_retry(sym, start=start_str, end=end_str)
-            if hist_df.empty:
-                st.error(f"{sym} 查無歷史股價資料，請確認代號與日期區間。")
-            else:
-                eff_window = min(int(window), len(hist_df))
-                hist_df["MA"] = hist_df["Close"].rolling(window=eff_window).mean()
-                hist_df["STD"] = hist_df["Close"].rolling(window=eff_window).std()
-                hist_df["Upper"] = hist_df["MA"] + 2 * hist_df["STD"]
-                hist_df["Lower"] = hist_df["MA"] - 2 * hist_df["STD"]
-
-                last_close = hist_df["Close"].iloc[-1]
-                last_ma = hist_df["MA"].iloc[-1]
-                last_upper = hist_df["Upper"].iloc[-1]
-                last_lower = hist_df["Lower"].iloc[-1]
-
-                c1, c2, c3, c4 = st.columns(4)
-                c1.metric("最新收盤價", f"{last_close:.2f}")
-                c2.metric(f"布林上軌 (+2σ, {eff_window}日)", f"{last_upper:.2f}" if pd.notna(last_upper) else "資料不足")
-                c3.metric(f"中軌均線 ({eff_window}日)", f"{last_ma:.2f}" if pd.notna(last_ma) else "資料不足")
-                c4.metric(f"布林下軌 (-2σ, {eff_window}日)", f"{last_lower:.2f}" if pd.notna(last_lower) else "資料不足")
-
-                h_dates = hist_df.index.strftime("%Y-%m-%d")
-                fig_bb = make_subplots(
-                    rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05,
-                    row_heights=[0.75, 0.25],
-                    subplot_titles=(f"{sym} 歷史走勢與 {eff_window} 日布林通道預估區間", "成交量"),
-                )
-
-                if chart_style == "K線圖 (Candlestick)":
-                    fig_bb.add_trace(
-                        go.Candlestick(
-                            x=h_dates,
-                            open=hist_df["Open"],
-                            high=hist_df["High"],
-                            low=hist_df["Low"],
-                            close=hist_df["Close"],
-                            name="K 線",
-                            increasing_line_color="#e74c3c",
-                            decreasing_line_color="#2ecc71",
-                        ),
-                        row=1, col=1,
-                    )
-                else:
-                    fig_bb.add_trace(
-                        go.Scatter(x=h_dates, y=hist_df["Close"], mode="lines", name="收盤價", line=dict(color="#1f77b4", width=2)),
-                        row=1, col=1,
-                    )
-
-                fig_bb.add_trace(go.Scatter(x=h_dates, y=hist_df["MA"], mode="lines", name=f"MA{eff_window}", line=dict(color="#ff7f0e", width=1.6)), row=1, col=1)
-                fig_bb.add_trace(go.Scatter(x=h_dates, y=hist_df["Upper"], mode="lines", name="布林上軌 (+2σ)", line=dict(color="#e74c3c", width=1.2, dash="dot")), row=1, col=1)
-                fig_bb.add_trace(
-                    go.Scatter(
-                        x=h_dates, y=hist_df["Lower"], mode="lines", name="布林下軌 (-2σ)",
-                        line=dict(color="#2ecc71", width=1.2, dash="dot"),
-                        fill="tonexty", fillcolor="rgba(128,128,128,0.08)",
-                    ),
-                    row=1, col=1,
-                )
-
-                v_colors = ["#e74c3c" if c >= o else "#2ecc71" for c, o in zip(hist_df["Close"], hist_df["Open"])]
-                fig_bb.add_trace(go.Bar(x=h_dates, y=hist_df["Volume"], name="成交量", marker_color=v_colors, opacity=0.75), row=2, col=1)
-
-                fig_bb.update_layout(
-                    height=520,
-                    xaxis_rangeslider_visible=False,
-                    hovermode="x unified",
-                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-                    margin=dict(l=10, r=10, t=50, b=10),
-                )
-                fig_bb.update_xaxes(type="category", nticks=8)
-                st.plotly_chart(fig_bb, use_container_width=True)
-
-            # --- 當日互動波動圖 ＋ 三大法人（左右並排）---
-            col_intra, col_inst = st.columns(2)
-
-            with col_intra:
-                st.markdown(f"#### ⚡ {sym} 當日互動波動圖")
-                intra_df, intra_label = download_intraday_data(sym, interval=intraday_interval)
-                if intra_df.empty:
-                    st.info(f"{sym}：{intra_label}")
-                else:
-                    st.caption(intra_label)
-                    day_high = float(intra_df["High"].max())
-                    day_low = float(intra_df["Low"].min())
-                    amplitude = ((day_high - day_low) / day_low * 100) if day_low > 0 else 0.0
-
-                    if amplitude >= amplitude_threshold:
-                        st.warning(f"🚨 盤中波動提醒：{sym} 區間振幅達 **{amplitude:.2f}%**（門檻 {amplitude_threshold:.1f}%｜高 {day_high:.2f} / 低 {day_low:.2f}）")
-                    else:
-                        st.caption(f"區間振幅：{amplitude:.2f}%（高 {day_high:.2f} / 低 {day_low:.2f}）")
-
-                    i_times = intra_df.index.strftime("%m-%d %H:%M")
-                    fig_intra = go.Figure()
-                    if chart_style == "K線圖 (Candlestick)":
-                        fig_intra.add_trace(
-                            go.Candlestick(
-                                x=i_times,
-                                open=intra_df["Open"],
-                                high=intra_df["High"],
-                                low=intra_df["Low"],
-                                close=intra_df["Close"],
-                                name="分時 K 線",
-                                increasing_line_color="#e74c3c",
-                                decreasing_line_color="#2ecc71",
-                            )
-                        )
-                    else:
-                        fig_intra.add_trace(
-                            go.Scatter(x=i_times, y=intra_df["Close"], mode="lines+markers", name="分時走勢", line=dict(color="#2980b9", width=1.8), marker=dict(size=3))
-                        )
-                    fig_intra.update_layout(
-                        height=380,
-                        xaxis_rangeslider_visible=False,
-                        hovermode="x unified",
-                        margin=dict(l=10, r=10, t=20, b=10),
-                    )
-                    fig_intra.update_xaxes(type="category", nticks=6)
-                    st.plotly_chart(fig_intra, use_container_width=True)
-
-            with col_inst:
-                st.markdown(f"#### 🏛️ {sym} 三大法人買賣超（張）")
-                inst_df, inst_msg = get_institutional_investors(sym, lookback_days=inst_days)
-                st.caption(inst_msg)
-                if not inst_df.empty:
-                    fig_inst = go.Figure()
-                    fig_inst.add_trace(go.Bar(x=inst_df.index, y=inst_df["外資"], name="外資", marker_color="#3498db"))
-                    fig_inst.add_trace(go.Bar(x=inst_df.index, y=inst_df["投信"], name="投信", marker_color="#e67e22"))
-                    fig_inst.add_trace(go.Bar(x=inst_df.index, y=inst_df["自營商"], name="自營商", marker_color="#9b59b6"))
-                    fig_inst.add_trace(go.Scatter(x=inst_df.index, y=inst_df["三大法人合計"], mode="lines+markers", name="合計", line=dict(color="#2c3e50", width=2)))
-                    fig_inst.update_layout(
-                        barmode="relative",
-                        height=380,
-                        hovermode="x unified",
-                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-                        margin=dict(l=10, r=10, t=35, b=10),
-                    )
-                    fig_inst.update_xaxes(type="category", nticks=6)
-                    st.plotly_chart(fig_inst, use_container_width=True)
-                    with st.expander(f"查看 {sym} 三大法人明細表"):
-                        st.dataframe(inst_df.sort_index(ascending=False), use_container_width=True)
-
-            st.divider()
-
-# ==========================================
-# 盤中自動刷新（放在最後，確保所有畫面都繪製完成再計時重跑）
+# 盤中自動刷新
 # ==========================================
 if auto_refresh:
     st.sidebar.success(f"⏱️ 自動刷新運作中（每 {int(refresh_interval)} 秒更新一次）")
