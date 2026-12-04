@@ -16,7 +16,7 @@ import yfinance as yf
 # 全域頁面設定
 # ==========================================
 st.set_page_config(
-    page_title="自主學習股票系統"
+    page_title="自主學習股票系統",
     page_icon="📈",
     layout="wide",
 )
@@ -818,7 +818,7 @@ if current_page == PAGES[0]:
 
 
 # ==========================================
-# 頁面 2：單股基本面 × 三大法人 × 當日波動（取代原回測頁）
+# 頁面 2：單股基本面 × 三大法人 × 當日波動
 # ==========================================
 elif current_page == PAGES[1]:
     h_left, h_right = st.columns([5, 1])
